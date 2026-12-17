@@ -19,6 +19,10 @@ export default function LoginPage() {
     setBusy(false);
     if (res.ok) {
       window.location.href = "/";
+    } else if (res.status === 429) {
+      setError("Too many attempts. Please wait and try again.");
+    } else if (res.status === 503) {
+      setError("Dashboard login is not configured.");
     } else {
       setError("Invalid key");
     }

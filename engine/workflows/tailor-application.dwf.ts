@@ -144,29 +144,37 @@ const editor = agent("Letter editor", {
     "number, date, name, URL and claim; change only formulation. If the gate demands something " +
     "impossible, escalate plainly instead of faking a pass.",
 });
-let lint: LintReport | undefined;
-for (let round = 1; round <= 4; round++) {
-  const check = await world.run("node", [`${engineDir}/lint.mjs`, letterPath]);
-  try {
-    lint = JSON.parse(check.stdout) as LintReport;
-  } catch {
-    lint = undefined;
+
+async function runLint(): Promise<{ exitCode: number; report: LintReport | undefined; rawOutput: string }> {
+  const lintArgs = [`${engineDir}/lint.mjs`, letterPath];
+  if (CV_FACTS) {
+    lintArgs.push("--cv-facts", CV_FACTS);
   }
-  if (check.exitCode === 0 && lint?.pass) break;
-  const detail = lint
-    ? JSON.stringify({ violations: lint.violations, warnings: lint.warnings })
-    : (check.stderr || check.stdout || "lint produced no output").slice(0, 1500);
+  const check = await world.run("node", lintArgs);
+  let report: LintReport | undefined;
+  try {
+    report = JSON.parse(check.stdout) as LintReport;
+  } catch {
+    report = undefined;
+  }
+  return {
+    exitCode: check.exitCode,
+    report,
+    rawOutput: (check.stdout || check.stderr || "lint produced no output").slice(0, 1500),
+  };
+}
+
+let finalCheck = await runLint();
+for (let round = 1; round <= 4; round++) {
+  if (finalCheck.exitCode === 0 && finalCheck.report?.pass) break;
+  const detail = finalCheck.report
+    ? JSON.stringify({ violations: finalCheck.report.violations, warnings: finalCheck.report.warnings })
+    : finalCheck.rawOutput;
   await editor.ask<string>(
     `Round ${round}: the lint gate rejected ${letterPath}.\n${detail}\n\n` +
       `Rewrite the flagged formulations. Keep every fact, number and claim exactly as they are.`,
   );
-}
-const finalLint = await world.run("node", [`${engineDir}/lint.mjs`, letterPath]);
-let finalReport: LintReport | undefined;
-try {
-  finalReport = JSON.parse(finalLint.stdout) as LintReport;
-} catch {
-  finalReport = undefined;
+  finalCheck = await runLint();
 }
 
 phase("Fresh read for unsupported claims");
@@ -188,24 +196,25 @@ if (verdict.mustFix && verdict.issues.length > 0) {
       `Fix each issue in ${letterPath}. Facts stay facts: if a claim cannot be supported by the ` +
       `sources, remove or soften it — never keep an unsupported claim.`,
   );
-  const recheck = await world.run("node", [`${engineDir}/lint.mjs`, letterPath]);
-  if (recheck.exitCode !== 0) {
-    await editor.ask<string>(`The revision re-triggered the lint gate:\n${(recheck.stdout || recheck.stderr).slice(0, 1500)}\nFix without touching facts.`);
+  finalCheck = await runLint();
+  for (let round = 1; round <= 3; round++) {
+    if (finalCheck.exitCode === 0 && finalCheck.report?.pass) break;
+    const detail = finalCheck.report
+      ? JSON.stringify({ violations: finalCheck.report.violations, warnings: finalCheck.report.warnings })
+      : finalCheck.rawOutput;
+    await editor.ask<string>(
+      `Post-reader lint round ${round}: the revision re-triggered the lint gate:\n${detail}\n` +
+        `Fix without touching facts.`,
+    );
+    finalCheck = await runLint();
   }
 }
 
-phase("Push the letter and fit score to career-hq");
+const finalReport = finalCheck.report;
+const lintPassed = finalCheck.exitCode === 0 && finalReport?.pass === true;
+
+phase("Push verified results to career-hq");
 const letterText = await files.read(letterPath);
-const docBody = JSON.stringify({
-  application_id: Number(appId),
-  kind: "cover_letter",
-  language: "en",
-  title: `Cover letter — ${app.company} (${app.role})`,
-  text_content: letterText,
-  lint: finalReport ?? null,
-  meta: { fit_score: fit.score, fit_summary: fit.summary, workflow: run.id },
-});
-const pushDoc = await world.run("node", [`${engineDir}/api.mjs`, "push-document", docBody]);
 const pushFit = await world.run("node", [
   `${engineDir}/api.mjs`,
   "push-fit",
@@ -218,27 +227,54 @@ const pushFit = await world.run("node", [
   }),
 ]);
 
+let pushDocStatus = "SKIPPED (lint gate failed)";
+if (lintPassed) {
+  const docBody = JSON.stringify({
+    application_id: Number(appId),
+    kind: "cover_letter",
+    language: "en",
+    title: `Cover letter — ${app.company} (${app.role})`,
+    text_content: letterText,
+    lint: finalReport,
+    meta: { fit_score: fit.score, fit_summary: fit.summary, workflow: run.id },
+  });
+  const pushDoc = await world.run("node", [`${engineDir}/api.mjs`, "push-document", docBody]);
+  pushDocStatus = pushDoc.exitCode === 0 ? "ok" : "FAILED";
+}
+
 await artifact.markdown("letter", letterText, {
   title: `Cover letter — ${app.company}`,
-  description: `Fit ${fit.score}/10. Lint ${finalReport?.pass ? "passed" : "with warnings"}.`,
+  description: `Fit ${fit.score}/10. ${lintPassed ? "Lint passed." : "FAILED lint gate — withheld from career-hq."}`,
   primary: true,
 });
 
-const lintClean = finalLint.exitCode === 0;
-return {
-  conclusion:
-    `Application ${appId} (${app.company} — ${app.role}): fit ${fit.score}/10, cover letter drafted ` +
-    `and ${lintClean ? "passed the lint gate" : "needs manual lint review"}, pushed to career-hq.`,
-  findings: verdict.issues.map((i) => ({
+const findings: WorkflowReport["findings"] = verdict.issues.map((i) => ({
+  where: letterPath,
+  what: i,
+  evidence: "independent cold read against CV sources",
+  status: "unconfirmed" as const,
+  severity: "medium" as const,
+}));
+if (!lintPassed) {
+  findings.push({
     where: letterPath,
-    what: i,
-    evidence: "independent cold read against CV sources",
-    status: "unconfirmed" as const,
-    severity: "medium" as const,
-  })),
+    what: "Cover letter failed anti-slop lint gate and was NOT pushed to /api/engine/documents",
+    evidence: finalCheck.rawOutput,
+    status: "verified" as const,
+    severity: "high" as const,
+  });
+}
+
+return {
+  conclusion: lintPassed
+    ? `Application ${appId} (${app.company} — ${app.role}): fit ${fit.score}/10, cover letter drafted ` +
+      `and passed the lint gate, pushed to career-hq.`
+    : `Application ${appId} (${app.company} — ${app.role}): fit ${fit.score}/10, cover letter FAILED ` +
+      `the anti-slop lint gate (exit ${finalCheck.exitCode}) and was withheld from career-hq.`,
+  findings,
   verified: [
-    `lint gate exit ${finalLint.exitCode} (banned formulations + cv-facts forbidden claims)`,
-    `document push: ${pushDoc.exitCode === 0 ? "ok" : "FAILED"}`,
+    `lint gate exit ${finalCheck.exitCode} pass=${Boolean(finalReport?.pass)} (banned formulations + cv-facts forbidden claims)`,
+    `document push: ${pushDocStatus}`,
     `fit push: ${pushFit.exitCode === 0 ? "ok" : "FAILED"}`,
   ],
   notCovered: [

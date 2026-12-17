@@ -1,4 +1,5 @@
 import { getEnv } from "./env";
+import { VALID_STATUSES, VALID_STATUS_SOURCES } from "./validation";
 
 export type TaskKind =
   | "intake"
@@ -34,19 +35,6 @@ export interface Task {
   error: string | null;
   created_at: string;
 }
-
-const VALID_STATUSES: ReadonlySet<AppStatus> = new Set([
-  "discovered",
-  "researching",
-  "drafting",
-  "ready",
-  "applied",
-  "interview",
-  "offer",
-  "outcome",
-  "rejected",
-  "withdrawn",
-]);
 
 export function db() {
   return getEnv().DB;
@@ -97,9 +85,9 @@ export async function completeTask(
 }
 
 /**
- * Append-only status transition (career-ops status-log.tsv semantics):
- * from '-' when no prior state exists; updates the application row; queues a
- * write-back task so the Atlas mirror follows the dashboard.
+ * Atomic append-only status transition (career-ops status-log.tsv semantics):
+ * executes status_log insert, writeback task enqueue, and application update in a
+ * single D1 batch transaction so no partial writes or status races can occur.
  */
 export async function transitionStatus(
   applicationId: number,
@@ -107,37 +95,48 @@ export async function transitionStatus(
   source: string,
   note?: string,
 ): Promise<{ application: Record<string, unknown>; transition: Record<string, unknown> } | null> {
-  if (!VALID_STATUSES.has(toStatus as AppStatus)) {
+  if (!VALID_STATUSES.has(toStatus)) {
     throw new Error(`invalid status: ${toStatus}`);
   }
-  const app = await db()
-    .prepare("SELECT id, status FROM applications WHERE id = ?1")
-    .bind(applicationId)
-    .first<{ id: number; status: string }>();
-  if (!app) return null;
+  if (!VALID_STATUS_SOURCES.has(source)) {
+    throw new Error(`invalid source: ${source}`);
+  }
 
-  const from = app.status ?? "-";
-  await db()
-    .prepare(
-      "INSERT INTO status_log (application_id, date, from_status, to_status, source, note) " +
-        "VALUES (?1, datetime('now'), ?2, ?3, ?4, ?5)",
-    )
-    .bind(applicationId, from, toStatus, source, note ?? null)
-    .run();
-  const updated = await db()
-    .prepare("UPDATE applications SET status = ?2, updated_at = datetime('now') WHERE id = ?1 RETURNING *")
-    .bind(applicationId, toStatus)
-    .first<Record<string, unknown>>();
+  const noteVal = note ?? null;
+  const database = db();
+
+  const [logRes, , updateRes] = await database.batch([
+    database
+      .prepare(
+        "INSERT INTO status_log (application_id, date, from_status, to_status, source, note) " +
+          "SELECT id, datetime('now'), COALESCE(status, '-'), ?2, ?3, ?4 FROM applications WHERE id = ?1 " +
+          "RETURNING from_status",
+      )
+      .bind(applicationId, toStatus, source, noteVal),
+    database
+      .prepare(
+        "INSERT INTO tasks (kind, payload_json) " +
+          "SELECT 'writeback', json_object('type', 'status_change', 'application_id', id, 'from', COALESCE(status, '-'), 'to', ?2, 'note', ?3) " +
+          "FROM applications WHERE id = ?1",
+      )
+      .bind(applicationId, toStatus, noteVal),
+    database
+      .prepare(
+        "UPDATE applications SET status = ?2, updated_at = datetime('now') WHERE id = ?1 RETURNING *",
+      )
+      .bind(applicationId, toStatus),
+  ]);
+
+  const updated = (updateRes.results as Record<string, unknown>[] | undefined)?.[0];
   if (!updated) return null;
 
-  await createTask("writeback", {
-    type: "status_change",
-    application_id: applicationId,
-    from,
-    to: toStatus,
-    note: note ?? null,
-  });
-  return { application: updated, transition: { from, to: toStatus, source, note: note ?? null } };
+  const from =
+    ((logRes.results as { from_status?: string }[] | undefined)?.[0]?.from_status) ?? "-";
+
+  return {
+    application: updated,
+    transition: { from, to: toStatus, source, note: noteVal },
+  };
 }
 
 export async function logEngineEvent(

@@ -1,4 +1,4 @@
-name: engine-check
+name: ci-check
 
 on:
   push:
@@ -6,22 +6,22 @@ on:
   pull_request:
 
 jobs:
-  syntax-and-config:
+  engine-and-hygiene:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
 
-      - name: Syntax-check engine modules
+      - name: Syntax-check engine and adapter modules
         run: |
           fails=0
-          for f in engine/*.mjs; do
+          for f in engine/*.mjs adapters/*.mjs; do
             node --check "$f" || fails=$((fails+1))
           done
-          echo "checked engine/*.mjs — $fails failure(s)"
+          echo "checked engine/*.mjs and adapters/*.mjs — $fails failure(s)"
           exit $((fails > 0))
 
       - name: Validate JSON config files
@@ -42,10 +42,59 @@ jobs:
             process.exit(bad);
           '
 
-      - name: Guard — secrets must never be tracked
+      - name: Run engine unit tests
+        run: node --test engine/tests/*.test.mjs
+
+      - name: Guard — secrets, private data, and caches must never be tracked
         run: |
-          # engine/.engine-env and engine/.paths.json are gitignored; fail if anyone tracks them
-          if git ls-files --error-unmatch engine/.engine-env engine/.paths.json >/dev/null 2>&1; then
-            echo "FATAL: secret files are tracked by git"; exit 1
+          tracked=$(git ls-files \
+            engine/.engine-env \
+            engine/.engine-env-dev \
+            engine/.api-url \
+            engine/.paths.json \
+            app/.dev.vars \
+            app/.deploy-secrets.local \
+            .dev.vars \
+            '*.local' \
+            '.env*' \
+            'app/.env*' \
+            out/ \
+            engine/out/ \
+            app/out/ \
+            adapters/extract/ \
+            adapters/reconciliation-report.json \
+            adapters/commit-result.json \
+            '*.tsbuildinfo' \
+            'app/*.tsbuildinfo')
+          if [ -n "$tracked" ]; then
+            echo "FATAL: forbidden secret, private data, or build-cache files are tracked by git:"
+            echo "$tracked"
+            exit 1
           fi
-          echo "no tracked secrets"
+          echo "no tracked secrets, private data, or build caches"
+
+  app-check:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build Worker bundle (generates .cloudflare/types)
+        run: npm run build
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Run app unit tests
+        run: npm test

@@ -72,7 +72,9 @@ artifact.table("inbox", {
 });
 
 phase("Load your portals.yml filters");
-const cfgRun = await world.run("node", [`${engineDir}/read-portals.mjs`]);
+const portalArgs = [`${engineDir}/read-portals.mjs`];
+if (F.portals_yml) portalArgs.push(F.portals_yml);
+const cfgRun = await world.run("node", portalArgs);
 let cfg: PortalConfig | null = null;
 try {
   cfg = JSON.parse(cfgRun.stdout) as PortalConfig;
@@ -96,16 +98,7 @@ const pushFailures: string[] = [];
 let pushedNew = 0;
 let dedupedCount = 0;
 
-const screener = agent("Fit screener", {
-  system:
-    "You screen job postings against one candidate profile consistently across a whole batch. " +
-    "Read the profile once, then score every posting you are given on the same 0-10 scale: 9-10 " +
-    "near-perfect match, 7-8 strong, 5-6 partial, 3-4 stretch, 0-2 mismatch. Judge on the role's " +
-    "actual requirements versus the profile's real experience; never inflate. If a check is " +
-    "impossible, escalate plainly rather than guessing.",
-});
-
-await Promise.all(
+const sweepBatches = await Promise.all(
   queries.map((q, qi) =>
     (async () => {
       const host = (q.match(/site:(\S+)/) ?? ["", `query-${qi + 1}`])[1];
@@ -125,63 +118,81 @@ await Promise.all(
           `- Posting must be current (≤${cfg!.max_posting_age_days ?? 45} days old or clearly open now); drop closed/expired.\n\n` +
           `For each surviving posting return: company, role (exact title), location, url (the one you fetched), deadline if shown, posting_date if shown, and one line on why it matches. Max 8 postings, best first. In notes: how many results you inspected and how many survived verification.`,
       );
-      for (const p of res.postings) {
-        const verdict = await screener.ask<{ score: number; reason: string }>(
-          `Read the candidate profile at ${F.cv ?? ""} and ${F.cv_bank ?? ""} (skim, once is enough — keep your scoring consistent across everything I send you).\n\n` +
-            `Posting: ${p.company} — ${p.role} (${p.location ?? "location unstated"})\n${p.why_fit}\n\nScore 0-10 with a one-sentence reason.`,
-        );
-        const item: ScoredPosting = { ...p, score: verdict.score, reason: verdict.reason };
-        scored.push(item);
-        report(
-          {
-            company: item.company,
-            role: item.role,
-            score: item.score,
-            reason: item.reason,
-            url: item.url,
-            location: item.location ?? "",
-            deadline: item.deadline ?? "",
-          },
-          "inbox",
-        );
-        // Push to the dashboard inbox; the API dedupes by simhash/company-key.
-        const simhash = `sweep-${djb2(`${normKey(item.company)}|${normKey(item.role)}`)}`;
-        try {
-          const push = await world.run("node", [
-            `${engineDir}/api.mjs`,
-            "push-candidate",
-            JSON.stringify({
-              company: item.company,
-              role: item.role,
-              location: item.location,
-              url: item.url,
-              source: q,
-              deadline_at: item.deadline,
-              simhash,
-              liveness: "live",
-              fit_score: item.score,
-              fit_summary: item.reason,
-            }),
-          ]);
-          let pr: PushResult | null = null;
-          try {
-            pr = JSON.parse(push.stdout) as PushResult;
-          } catch {
-            pr = null;
-          }
-          if (push.exitCode === 0 && pr) {
-            if (pr.deduped) dedupedCount++;
-            else pushedNew++;
-          } else {
-            pushFailures.push(`${item.company}/${item.role}: exit ${push.exitCode}`);
-          }
-        } catch (err) {
-          pushFailures.push(`${item.company}/${item.role}: ${String(err).slice(0, 120)}`);
-        }
-      }
+      return { query: q, postings: res.postings };
     })(),
   ),
 );
+
+phase("Score collected postings sequentially with one calibrated screener");
+const screener = agent("Fit screener", {
+  system:
+    "You screen job postings against one candidate profile consistently across a whole batch. " +
+    "Read the profile once, then score every posting you are given on the same 0-10 scale: 9-10 " +
+    "near-perfect match, 7-8 strong, 5-6 partial, 3-4 stretch, 0-2 mismatch. Judge on the role's " +
+    "actual requirements versus the profile's real experience; never inflate. If a check is " +
+    "impossible, escalate plainly rather than guessing.",
+});
+
+const seenUrls = new Set<string>();
+for (const batch of sweepBatches) {
+  for (const p of batch.postings) {
+    if (p.url && seenUrls.has(p.url)) continue;
+    if (p.url) seenUrls.add(p.url);
+
+    const verdict = await screener.ask<{ score: number; reason: string }>(
+      `Read the candidate profile at ${F.cv ?? ""} and ${F.cv_bank ?? ""} (skim, once is enough — keep your scoring consistent across everything I send you).\n\n` +
+        `Posting: ${p.company} — ${p.role} (${p.location ?? "location unstated"})\n${p.why_fit}\n\nScore 0-10 with a one-sentence reason.`,
+    );
+    const item: ScoredPosting = { ...p, score: verdict.score, reason: verdict.reason };
+    scored.push(item);
+    report(
+      {
+        company: item.company,
+        role: item.role,
+        score: item.score,
+        reason: item.reason,
+        url: item.url,
+        location: item.location ?? "",
+        deadline: item.deadline ?? "",
+      },
+      "inbox",
+    );
+    // Push to the dashboard inbox; the API dedupes by simhash/company-key.
+    const simhash = `sweep-${djb2(`${normKey(item.company)}|${normKey(item.role)}`)}`;
+    try {
+      const push = await world.run("node", [
+        `${engineDir}/api.mjs`,
+        "push-candidate",
+        JSON.stringify({
+          company: item.company,
+          role: item.role,
+          location: item.location,
+          url: item.url,
+          source: batch.query,
+          deadline_at: item.deadline,
+          simhash,
+          liveness: "live",
+          fit_score: item.score,
+          fit_summary: item.reason,
+        }),
+      ]);
+      let pr: PushResult | null = null;
+      try {
+        pr = JSON.parse(push.stdout) as PushResult;
+      } catch {
+        pr = null;
+      }
+      if (push.exitCode === 0 && pr) {
+        if (pr.deduped) dedupedCount++;
+        else pushedNew++;
+      } else {
+        pushFailures.push(`${item.company}/${item.role}: exit ${push.exitCode}`);
+      }
+    } catch (err) {
+      pushFailures.push(`${item.company}/${item.role}: ${String(err).slice(0, 120)}`);
+    }
+  }
+}
 
 function normKey(s: string): string {
   return s.toLowerCase().replace(/[^a-z0-9]+/g, "");

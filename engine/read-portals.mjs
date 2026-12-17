@@ -1,141 +1,153 @@
 #!/usr/bin/env node
 // Minimal YAML-subset reader for career-ops portals.yml → JSON on stdout.
-// Supports the shapes this file uses: nested maps, string lists, scalars.
+// Supports the shapes this file uses: nested maps, string lists, scalars,
+// empty keys, inline empty lists/maps, booleans, and numbers.
 
 import { readFileSync } from "node:fs";
-import { join, dirname } from "node:path";
-import { homedir } from "node:os";
+import { loadPaths, isMainModule } from "./paths.mjs";
 
-const path = process.argv[2] ?? join(homedir(), "Documents/Codex/2026-09-16/sh/career-ops-data/portals.yml");
-const lines = readFileSync(path, "utf8").split("\n");
+export function parseScalar(raw) {
+  const trimmed = String(raw ?? "").trim();
+  if (trimmed === "") return null;
 
-function parseBlock(idx, indent) {
-  const obj = {};
-  let list = null;
-  let i = idx;
-  while (i < lines.length) {
-    const line = lines[i];
-    if (!line.trim() || line.trim().startsWith("#")) { i++; continue; }
-    const cur = line.length - line.trimStart().length;
-    if (cur < indent) break;
-    if (cur > indent) { i++; continue; } // deeper nesting handled recursively below
-    const t = line.trim();
-    if (t.startsWith("- ")) {
-      if (list === null) list = [];
-      list.push(t.slice(2).trim().replace(/^['"]|['"]$/g, ""));
-      i++;
-      continue;
-    }
-    const m = t.match(/^([^:]+):\s*(.*)$/);
-    if (!m) { i++; continue; }
-    const key = m[1].trim();
-    const rest = m[2].trim();
-    if (rest === "") {
-      // nested block or list
-      let j = i + 1;
-      let childIndent = null;
-      let childIsList = false;
-      while (j < lines.length) {
-        const l2 = lines[j];
-        if (!l2.trim() || l2.trim().startsWith("#")) { j++; continue; }
-        childIndent = l2.length - l2.trimStart().length;
-        childIsList = l2.trim().startsWith("- ");
-        break;
-      }
-      if (childIndent !== null && childIndent > indent) {
-        if (childIsList) {
-          const [val, next] = parseBlock(i + 1, childIndent);
-          obj[key] = val.__list ?? [];
-          i = next;
-          continue;
-        }
-        const [val, next] = parseBlock(i + 1, childIndent);
-        obj[key] = val;
-        i = next;
+  // Quoted string: preserve contents verbatim without numeric coercion or comment stripping.
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2)
+  ) {
+    return trimmed.slice(1, -1);
+  }
+
+  // Strip unquoted inline comments preceded by whitespace.
+  const value = trimmed.replace(/\s+#.*$/, "").trim();
+  if (value === "" || value === "null" || value === "~") return null;
+  if (value === "[]") return [];
+  if (value === "{}") return {};
+  if (value === "true") return true;
+  if (value === "false") return false;
+  if (/^-?\d+(?:\.\d+)?$/.test(value)) return Number(value);
+  return value;
+}
+
+export function parseYamlSubset(text) {
+  const lines = String(text ?? "").replace(/\r\n/g, "\n").split("\n");
+
+  function nextSignificant(startIdx) {
+    let j = startIdx;
+    while (j < lines.length) {
+      const l = lines[j];
+      const trimmed = l.trim();
+      if (!trimmed || trimmed.startsWith("#")) {
+        j++;
         continue;
       }
-      obj[key] = null;
-      i++;
-      continue;
+      return {
+        index: j,
+        indent: l.length - l.trimStart().length,
+        isList: trimmed.startsWith("- ") || trimmed === "-",
+      };
     }
-    if (list !== null) { obj.__list = list; list = null; }
-    obj[key] = rest.replace(/^['"]|['"]$/g, "");
-    i++;
+    return null;
   }
-  if (list !== null) obj.__list = list;
-  const out = { ...obj };
-  if (out.__list !== undefined) {
-    // pure list block: represent as { __list }
+
+  function parseList(startIdx, indent) {
+    const items = [];
+    let i = startIdx;
+    while (i < lines.length) {
+      const line = lines[i];
+      const t = line.trim();
+      if (!t || t.startsWith("#")) {
+        i++;
+        continue;
+      }
+      const cur = line.length - line.trimStart().length;
+      if (cur < indent) break;
+      if (cur > indent || !(t.startsWith("- ") || t === "-")) break;
+      const itemRaw = t === "-" ? "" : t.slice(2).trim();
+      items.push(parseScalar(itemRaw));
+      i++;
+    }
+    return [items, i];
   }
-  return [out, i];
+
+  function parseMap(startIdx, indent) {
+    const obj = {};
+    let i = startIdx;
+    while (i < lines.length) {
+      const line = lines[i];
+      const t = line.trim();
+      if (!t || t.startsWith("#")) {
+        i++;
+        continue;
+      }
+      const cur = line.length - line.trimStart().length;
+      if (cur < indent) break;
+      if (cur > indent) {
+        i++;
+        continue;
+      }
+      if (t.startsWith("- ") || t === "-") break;
+
+      const m = t.match(/^([^:]+):\s*(.*)$/);
+      if (!m) {
+        i++;
+        continue;
+      }
+      const key = m[1].trim();
+      const rest = m[2].trim();
+
+      // Inline scalar (ignore pure-comment rest like `key: # comment`)
+      if (rest !== "" && !rest.startsWith("#")) {
+        obj[key] = parseScalar(rest);
+        i++;
+        continue;
+      }
+
+      const next = nextSignificant(i + 1);
+      if (next === null) {
+        obj[key] = null;
+        i++;
+        continue;
+      }
+
+      // YAML allows block sequence items at the same indent as the parent key
+      // (e.g. `search_queries:\n- "foo"`), whereas nested maps must be strictly indented.
+      if (next.isList && next.indent >= indent) {
+        const [items, nextIdx] = parseList(next.index, next.indent);
+        obj[key] = items;
+        i = nextIdx;
+        continue;
+      }
+
+      if (next.indent <= indent) {
+        obj[key] = null;
+        i++;
+        continue;
+      }
+
+      const [sub, nextIdx] = parseMap(next.index, next.indent);
+      obj[key] = sub;
+      i = nextIdx;
+    }
+    return [obj, i];
+  }
+
+  const first = nextSignificant(0);
+  if (!first) return {};
+  const [result] = parseMap(first.index, first.indent);
+  return result;
 }
 
-function clean(v) {
-  if (Array.isArray(v)) return v;
-  if (v && typeof v === "object") {
-    if (v.__list !== undefined && Object.keys(v).length === 1) return v.__list;
-    const o = {};
-    for (const [k, val] of Object.entries(v)) if (k !== "__list") o[k] = clean(val);
-    return o;
+function runCli() {
+  const filePath = process.argv[2] ?? loadPaths().files?.portals_yml;
+  if (!filePath) {
+    console.error("No portals.yml path provided or configured in engine/.paths.json");
+    process.exit(2);
   }
-  if (typeof v === "string" && v !== "" && !Number.isNaN(Number(v))) return Number(v);
-  return v;
+  const parsed = parseYamlSubset(readFileSync(filePath, "utf8"));
+  console.log(JSON.stringify(parsed, null, 2));
 }
 
-function listAt(idx, indent) {
-  const items = [];
-  let i = idx;
-  while (i < lines.length) {
-    const line = lines[i];
-    if (!line.trim() || line.trim().startsWith("#")) { i++; continue; }
-    const cur = line.length - line.trimStart().length;
-    if (cur !== indent || !line.trim().startsWith("- ")) break;
-    items.push(line.trim().slice(2).trim().replace(/^['"]|['"]$/g, ""));
-    i++;
-  }
-  return [items, i];
+if (isMainModule(import.meta.url)) {
+  runCli();
 }
-
-// top-level walk (handles nested lists explicitly)
-const result = {};
-let i = 0;
-while (i < lines.length) {
-  const line = lines[i];
-  if (!line.trim() || line.trim().startsWith("#")) { i++; continue; }
-  const indent = line.length - line.trimStart().length;
-  if (indent !== 0) { i++; continue; }
-  const t = line.trim();
-  if (t.startsWith("- ")) { i++; continue; }
-  const m = t.match(/^([^:]+):\s*(.*)$/);
-  if (!m) { i++; continue; }
-  const key = m[1].trim();
-  const rest = m[2].trim();
-  if (rest !== "") {
-    result[key] = rest.replace(/^['"]|['"]$/g, "");
-    i++;
-    continue;
-  }
-  // find first non-empty child line
-  let j = i + 1;
-  let childIndent = null;
-  let childIsList = false;
-  while (j < lines.length) {
-    const l2 = lines[j];
-    if (!l2.trim() || l2.trim().startsWith("#")) { j++; continue; }
-    childIndent = l2.length - l2.trimStart().length;
-    childIsList = l2.trim().startsWith("- ");
-    break;
-  }
-  if (childIndent === null) { result[key] = null; i++; continue; }
-  if (childIsList) {
-    const [items, next] = listAt(j, childIndent);
-    result[key] = items;
-    i = next;
-    continue;
-  }
-  const [sub, next] = parseBlock(j, childIndent);
-  result[key] = clean(sub);
-  i = next;
-}
-
-console.log(JSON.stringify(result, null, 2));

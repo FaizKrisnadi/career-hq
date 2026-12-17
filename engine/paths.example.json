@@ -1,17 +1,18 @@
 {
-  "career_ops_data": "$HOME/Documents/Codex/2026-09-16/sh/career-ops-data",
-  "atlas_memory": "$HOME/Faiz-Atlas/memory",
+  "career_ops_data": "$HOME/career-data",
+  "atlas_memory": "$HOME/career-notes",
   "files": {
-    "cv": "$HOME/Documents/Codex/2026-09-16/sh/career-ops-data/cv.md",
-    "voice_dna": "$HOME/Documents/Codex/2026-09-16/sh/career-ops-data/voice-dna.md",
-    "cv_facts": "$HOME/Documents/Codex/2026-09-16/sh/career-ops-data/config/cv-facts.json",
-    "profile_yml": "$HOME/Documents/Codex/2026-09-16/sh/career-ops-data/config/profile.yml",
-    "portals_yml": "$HOME/Documents/Codex/2026-09-16/sh/career-ops-data/portals.yml",
-    "cv_bank": "$HOME/Faiz-Atlas/memory/cv-bank.md",
-    "opportunities_md": "$HOME/Faiz-Atlas/memory/opportunities.md",
-    "application_history_csv": "$HOME/Faiz-Atlas/memory/application-history.csv",
-    "contradictions_md": "$HOME/Faiz-Atlas/memory/contradictions.md",
-    "unresolved_md": "$HOME/Faiz-Atlas/memory/unresolved.md",
-    "referees_md": "$HOME/Faiz-Atlas/memory/referees.md"
+    "cv": "$HOME/career-data/cv.md",
+    "voice_dna": "$HOME/career-data/voice-dna.md",
+    "cv_facts": "$HOME/career-data/config/cv-facts.json",
+    "profile_yml": "$HOME/career-data/config/profile.yml",
+    "portals_yml": "$HOME/career-data/portals.yml",
+    "cv_bank": "$HOME/career-notes/cv-bank.md",
+    "opportunities_md": "$HOME/career-notes/opportunities.md",
+    "changelog_md": "$HOME/career-notes/changelog.md",
+    "application_history_csv": "$HOME/career-notes/application-history.csv",
+    "contradictions_md": "$HOME/career-notes/contradictions.md",
+    "unresolved_md": "$HOME/career-notes/unresolved.md",
+    "referees_md": "$HOME/career-notes/referees.md"
   }
 }

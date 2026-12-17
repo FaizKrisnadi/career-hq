@@ -6,16 +6,13 @@
 
 import { readFileSync, writeFileSync, readdirSync, existsSync } from "node:fs";
 import { join, dirname } from "node:path";
-import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
+import { loadPaths } from "../engine/paths.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
 const csvIdx = args.indexOf("--csv");
-const CSV_PATH =
-  csvIdx >= 0
-    ? args[csvIdx + 1]
-    : join(homedir(), "Faiz-Atlas/memory/application-history.csv");
+const CSV_PATH = csvIdx >= 0 ? args[csvIdx + 1] : loadPaths().files?.application_history_csv;
 
 const norm = (s) => String(s ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "");
 const keyOf = (e) =>
