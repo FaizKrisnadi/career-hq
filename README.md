@@ -57,14 +57,15 @@ sequenceDiagram
   A->>Q: claim task (Bearer ENGINE_API_KEY)
   Q->>A: queued task (sweep / tailor)
   A->>A: run saved workflow (.dwf.ts)
-  A->>C: POST /api/engine/artifacts
+  A->>C: POST /api/engine/documents
   C->>D: opportunity upsert (SimHash dedup)
   C->>D: append to status ledger (from → to)
   D->>N: writeback.mjs mirrors state — never touches prose
 ```
 
-One key protects the queue; the same value logs you into the dashboard. The DB
-is the source of truth, the note files are the mirror.
+`ENGINE_API_KEY` protects `/api/engine/*`; separate `DASHBOARD_PASSWORD` and
+`SESSION_SECRET` secrets protect the dashboard UI with signed, revocable D1
+sessions. The DB is the source of truth, the note files are the mirror.
 
 ## Anti-slop gate
 
@@ -99,10 +100,13 @@ npm run dev                             # local dev (Miniflare-simulated D1)
 npm run deploy                          # workers.dev deployment
 ```
 
-**Secrets:** `ENGINE_API_KEY` (Worker secret) protects `/api/engine/*`; the same
-value is the dashboard login key. Store it in `engine/.engine-env` (gitignored)
-for the engine and `.dev.vars` for local dev. Copy `engine/paths.example.json`
-to `engine/.paths.json` and point it at your own CV/notes files.
+**Secrets & config:** `ENGINE_API_KEY` (Worker secret) protects `/api/engine/*`.
+`DASHBOARD_PASSWORD` and `SESSION_SECRET` (Worker secrets) protect dashboard UI
+login and sign revocable sessions stored in D1 (apply `app/migrations/0004_sessions.sql`).
+Store `CAREER_HQ_API_KEY` in `engine/.engine-env` (gitignored), point
+`engine/.api-url` (gitignored) or `CAREER_HQ_URL` at your deployed Worker URL,
+and use `.dev.vars` for local dev. Copy `engine/paths.example.json` to
+`engine/.paths.json` and point it at your own CV/notes files.
 
 ## Status ledger convention
 

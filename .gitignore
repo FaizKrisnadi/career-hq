@@ -25,4 +25,5 @@ node_modules/
 .vinext/
 .zcode/
 next-env.d.ts
+*.tsbuildinfo
 .DS_Store

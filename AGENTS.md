@@ -9,7 +9,7 @@ Gemini CLI, or a human) can operate it. Read this file plus
 - `app/` — vinext (Next.js API on Vite) dashboard deployed to Cloudflare
   Workers. D1 database is the source of truth. UI + `/api/engine/*` REST API.
 - `engine/` — agent-side Node scripts (no dependencies, Node >= 20):
-  - `cover-letter-engine.mjs` — **single-file cover-letter capability**: lint gate, fact-loss diff, all four LLM phase prompts, API client. Self-contained; copy anywhere.
+  - `cover-letter-engine.mjs` — unified cover-letter CLI over the canonical `lint.mjs`, `lint-config.json`, `paths.mjs`, and `api.mjs` modules, plus fact-loss diff and all LLM phase prompts.
   - `api.mjs` — API client (all commands: `node engine/api.mjs` prints usage)
   - `lint.mjs` — anti-slop gate for generated documents (exit 0 = pass)
   - `writeback.mjs` — mirrors status changes into the user's local note files
@@ -22,11 +22,14 @@ Gemini CLI, or a human) can operate it. Read this file plus
 
 ## Environment
 
-- API base: `https://career-hq.<subdomain>.workers.dev` (or localhost:5173 in
-  dev). Override with `.api-url` (single line) next to `api.mjs`.
-- Key: `ENGINE_API_KEY` Worker secret = dashboard login key = the value in
-  `engine/.engine-env` (gitignored). All `/api/engine/*` calls need
-  `Authorization: Bearer <key>`.
+- API base: set `CAREER_HQ_URL` or create `engine/.api-url` (single line, e.g.
+  `https://career-hq.<subdomain>.workers.dev` or `http://localhost:5173`). No
+  deployment URL is hardcoded in the repo.
+- Engine key: `ENGINE_API_KEY` Worker secret = `CAREER_HQ_API_KEY` in
+  `engine/.engine-env` (or `.engine-env-dev` for localhost, both gitignored).
+  All `/api/engine/*` calls need `Authorization: Bearer <key>`.
+- Dashboard UI auth: separate `DASHBOARD_PASSWORD` and `SESSION_SECRET` Worker
+  secrets issue signed, revocable sessions stored in D1 (`0004_sessions.sql`).
 - Never commit or print the key. Never commit anything under
   `adapters/extract/`, `engine/out/`, or the report JSONs — they carry the
   user's private career data.

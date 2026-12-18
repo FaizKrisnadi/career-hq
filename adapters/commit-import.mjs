@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 // Commit the reconciled import to the career-hq API. Run ONLY after the
 // reconciliation report has been reviewed and approved.
-// Usage: node commit-import.mjs [--url <base>] [--key <api key>]
-// Key defaults to CAREER_HQ_API_KEY in ../engine/.engine-env
+// Usage: node commit-import.mjs [--url <base>] [--key <api key>] [--csv <path>]
+// Config: CAREER_HQ_URL / engine/.api-url; CAREER_HQ_API_KEY / engine/.engine-env;
+//         CSV path from --csv or engine/.paths.json (files.application_history_csv).
 
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { join, dirname } from "node:path";
-import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
+import { getApiConfig, apiCall } from "../engine/api.mjs";
+import { loadPaths } from "../engine/paths.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -16,13 +18,11 @@ const argOf = (name, def) => {
   return i >= 0 ? args[i + 1] : def;
 };
 
-const BASE = argOf("--url", "https://career-hq.2mpnxm9fdn.workers.dev");
-const KEY =
-  argOf("--key") ??
-  (readFileSync(join(here, "../engine/.engine-env"), "utf8").match(/CAREER_HQ_API_KEY=(\S+)/)?.[1]);
-
-if (!KEY) {
-  console.error("no API key (pass --key or create engine/.engine-env)");
+let apiConfig;
+try {
+  apiConfig = getApiConfig({ baseUrl: argOf("--url"), apiKey: argOf("--key") });
+} catch (err) {
+  console.error(err.message);
   process.exit(1);
 }
 
@@ -31,14 +31,7 @@ const entities = report.full_entities;
 const norm = (s) => String(s ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "");
 
 async function api(path, body) {
-  const res = await fetch(`${BASE}${path}`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${KEY}`, "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  const json = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(`${path} → ${res.status} ${JSON.stringify(json).slice(0, 200)}`);
-  return json;
+  return apiCall(path, { method: "POST", body, base: apiConfig.base, key: apiConfig.key });
 }
 
 const created = { opportunities: 0, deduped: 0, applications: 0, app_deduped: 0, csv_apps: 0, errors: [] };
@@ -104,9 +97,8 @@ for (const row of report.reconciliation.csv_rows_not_in_opportunities ?? []) {
 }
 let csvRaw = [];
 try {
-  const { existsSync } = await import("node:fs");
-  const csvPath = join(homedir(), "Faiz-Atlas/memory/application-history.csv");
-  if (existsSync(csvPath)) {
+  const csvPath = argOf("--csv", loadPaths().files?.application_history_csv);
+  if (csvPath && existsSync(csvPath)) {
     const text = readFileSync(csvPath, "utf8");
     const rows = parseCsvLoose(text);
     const entityKeys = new Set(entities.map((e) => `${norm(e.company)}|${norm(e.role)}`));

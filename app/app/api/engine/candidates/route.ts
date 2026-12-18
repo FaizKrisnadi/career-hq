@@ -1,11 +1,6 @@
 import { checkEngineAuth } from "@/lib/auth";
 import { db } from "@/lib/db";
-
-function normalizeCompanyKey(company: string): string {
-  return company.toLowerCase().replace(/[^a-z0-9]+/g, "");
-}
-
-const LIVENESS = new Set(["live", "closed", "uncertain", "evergreen"]);
+import { normalizeCompanyKey, VALID_LIVENESS } from "@/lib/validation";
 
 /**
  * Push a sweep candidate into the inbox. Dedup order: simhash match in
@@ -40,7 +35,7 @@ export async function POST(req: Request) {
   if (!body.company || !body.role) {
     return Response.json({ error: "company and role required" }, { status: 400 });
   }
-  const liveness = body.liveness && LIVENESS.has(body.liveness) ? body.liveness : "uncertain";
+  const liveness = body.liveness && VALID_LIVENESS.has(body.liveness) ? body.liveness : "uncertain";
 
   if (body.simhash) {
     const c = await db()

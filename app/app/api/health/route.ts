@@ -5,6 +5,7 @@ export async function GET() {
     await db().prepare("SELECT 1").first();
     return Response.json({ ok: true, db: true });
   } catch (e) {
-    return Response.json({ ok: false, db: false, error: String(e) }, { status: 500 });
+    console.error("health check failed:", e);
+    return Response.json({ ok: false, db: false }, { status: 500 });
   }
 }

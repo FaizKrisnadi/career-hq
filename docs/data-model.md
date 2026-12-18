@@ -45,19 +45,25 @@ score-free. Evidence classes: `Direct / Adjacent / Gap / Unknown`
 ## Engine ↔ App API
 
 Base: the deployed Worker URL. All `/api/engine/*` routes require
-`Authorization: Bearer <ENGINE_API_KEY>` (Worker secret; UI routes are
-session-cookie protected separately).
+`Authorization: Bearer <ENGINE_API_KEY>` (Worker secret). UI routes are
+protected separately by `DASHBOARD_PASSWORD` login and HMAC-SHA256 signed
+expiring session cookies (`SESSION_SECRET`) backed by the D1 `sessions` table
+(`0004_sessions.sql`) so `/api/logout` revokes sessions server-side.
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/api/engine/health` | liveness probe (no secret required) |
+| GET | `/api/health` | liveness probe (no secret required; returns `{ ok, db }`) |
 | GET | `/api/engine/tasks?status=pending` | list queued tasks |
 | POST | `/api/engine/tasks` | enqueue a task (UI or engine) |
 | POST | `/api/engine/tasks/:id/claim` | claim (pending → claimed) |
 | POST | `/api/engine/tasks/:id/complete` | finish with result or error |
 | POST | `/api/engine/opportunities` | upsert opportunity (from sweep/import) |
-| POST | `/api/engine/applications/:id/status` | status change (writes `status_log`, queues write-back) |
-| POST | `/api/engine/documents` | push document text + lint results |
+| POST | `/api/engine/applications` | idempotent create application |
+| GET | `/api/engine/applications/:id` | read application + linked opportunity + latest posting |
+| POST | `/api/engine/applications/:id/status` | status change (writes `status_log`, queues write-back atomically) |
+| POST | `/api/engine/candidates` | push sweep candidate into inbox (SimHash + company_key dedup) |
+| POST | `/api/engine/fit` | record fit analysis (score, evidence, gaps) |
+| POST | `/api/engine/documents` | push document text + lint results (atomically creates v1) |
 | POST | `/api/engine/sync-log` | report Atlas write-back outcome |
 | GET | `/api/engine/profile` | read profile pointers (voice-dna, cv-facts, portals.yml paths) |
 

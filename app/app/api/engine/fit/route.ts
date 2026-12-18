@@ -1,5 +1,6 @@
 import { checkEngineAuth } from "@/lib/auth";
 import { db } from "@/lib/db";
+import { parsePositiveInt } from "@/lib/validation";
 
 /** Record a fit analysis (score + evidence classes + gaps). */
 export async function POST(req: Request) {
@@ -21,14 +22,30 @@ export async function POST(req: Request) {
   if (!body.opportunity_id && !body.application_id) {
     return Response.json({ error: "opportunity_id or application_id required" }, { status: 400 });
   }
+
+  let opportunityId: number | null = null;
+  if (body.opportunity_id !== undefined && body.opportunity_id !== null) {
+    opportunityId = parsePositiveInt(body.opportunity_id);
+    if (opportunityId === null) {
+      return Response.json({ error: "invalid opportunity_id" }, { status: 400 });
+    }
+  }
+  let applicationId: number | null = null;
+  if (body.application_id !== undefined && body.application_id !== null) {
+    applicationId = parsePositiveInt(body.application_id);
+    if (applicationId === null) {
+      return Response.json({ error: "invalid application_id" }, { status: 400 });
+    }
+  }
+
   const row = await db()
     .prepare(
       "INSERT INTO fit_analyses (opportunity_id, application_id, score, summary, evidence_json, gaps_json) " +
         "VALUES (?1,?2,?3,?4,?5,?6) RETURNING *",
     )
     .bind(
-      body.opportunity_id ?? null,
-      body.application_id ?? null,
+      opportunityId,
+      applicationId,
       body.score ?? null,
       body.summary ?? null,
       body.evidence !== undefined ? JSON.stringify(body.evidence) : null,

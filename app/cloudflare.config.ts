@@ -19,6 +19,8 @@ export default defineConfig({
       // career-hq-docs bucket is created. Text documents live in D1 meanwhile.
       // DOCS: bindings.r2({ name: "career-hq-docs" }),
       ENGINE_API_KEY: bindings.secret(),
+      DASHBOARD_PASSWORD: bindings.secret(),
+      SESSION_SECRET: bindings.secret(),
     },
   }),
 });

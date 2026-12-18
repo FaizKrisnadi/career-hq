@@ -5,99 +5,189 @@
 //   node api.mjs get-profile                   → profile source pointers + settings
 //   node api.mjs push-document '<json>'        → create document (+version, lint)
 //   node api.mjs push-fit '<json>'             → record fit analysis
+//   node api.mjs push-candidate '<json>'       → push sweep candidate into inbox
 //   node api.mjs set-status <appId> <status> '<note>'
 //   node api.mjs complete-task <taskId> '<resultJson>'
-// Config: CAREER_HQ_URL, CAREER_HQ_API_KEY env or ../engine/.engine-env
+// Config: CAREER_HQ_URL or engine/.api-url; CAREER_HQ_API_KEY or engine/.engine-env(.dev)
 
 import { readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isMainModule } from "./paths.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const [cmd, ...rest] = process.argv.slice(2);
 
-function baseUrl() {
-  if (process.env.CAREER_HQ_URL) return process.env.CAREER_HQ_URL;
-  try {
-    // .api-url override (single line) — used to point the engine at a dev server.
-    return readFileSync(join(here, ".api-url"), "utf8").trim() || "https://career-hq.2mpnxm9fdn.workers.dev";
-  } catch {
-    return "https://career-hq.2mpnxm9fdn.workers.dev";
+export class ApiError extends Error {
+  constructor(path, status, detail) {
+    super(`${path} → ${status}`);
+    this.name = "ApiError";
+    this.path = path;
+    this.status = status;
+    this.detail = detail;
   }
 }
-const BASE = baseUrl();
-const IS_DEV = /localhost|127\.0\.0\.1/.test(BASE);
-const KEY =
-  process.env.CAREER_HQ_API_KEY ??
-  readFileSync(join(here, IS_DEV ? ".engine-env-dev" : ".engine-env"), "utf8").match(
-    /CAREER_HQ_API_KEY=(\S+)/,
-  )?.[1];
 
-if (!KEY) {
-  console.error(JSON.stringify({ error: "no api key" }));
-  process.exit(2);
+/**
+ * Resolve API base URL with consistent precedence:
+ *   1. explicit baseUrl override
+ *   2. CAREER_HQ_URL environment variable
+ *   3. engine/.api-url file (single line)
+ * Fails fast if none are configured (no hardcoded deployment URL).
+ */
+export function resolveBaseUrl(opts = {}) {
+  const env = opts.env ?? process.env;
+  const dir = opts.dir ?? here;
+
+  const explicit = typeof opts.baseUrl === "string" ? opts.baseUrl.trim() : "";
+  if (explicit) return explicit.replace(/\/+$/, "");
+
+  const fromEnv = typeof env.CAREER_HQ_URL === "string" ? env.CAREER_HQ_URL.trim() : "";
+  if (fromEnv) return fromEnv.replace(/\/+$/, "");
+
+  try {
+    const fromFile = readFileSync(join(dir, ".api-url"), "utf8").trim();
+    if (fromFile) return fromFile.replace(/\/+$/, "");
+  } catch {
+    // fall through to explicit error
+  }
+
+  throw new Error(
+    "No career-hq API URL configured. Set CAREER_HQ_URL or create engine/.api-url (single line, e.g. https://your-worker.workers.dev).",
+  );
 }
 
-async function call(path, method = "GET", body) {
-  const res = await fetch(`${BASE}${path}`, {
+/**
+ * Resolve API key with consistent precedence:
+ *   1. explicit apiKey override
+ *   2. CAREER_HQ_API_KEY environment variable
+ *   3. engine/.engine-env-dev (for localhost/127.0.0.1) or engine/.engine-env
+ */
+export function resolveApiKey(opts = {}) {
+  const env = opts.env ?? process.env;
+  const dir = opts.dir ?? here;
+  const base = opts.baseUrl ?? "";
+
+  const explicit = typeof opts.apiKey === "string" ? opts.apiKey.trim() : "";
+  if (explicit) return explicit;
+
+  const fromEnv = typeof env.CAREER_HQ_API_KEY === "string" ? env.CAREER_HQ_API_KEY.trim() : "";
+  if (fromEnv) return fromEnv;
+
+  const isDev = /localhost|127\.0\.0\.1/.test(base);
+  const envFile = isDev ? ".engine-env-dev" : ".engine-env";
+  try {
+    const content = readFileSync(join(dir, envFile), "utf8");
+    const match = content.match(/CAREER_HQ_API_KEY=(\S+)/);
+    if (match?.[1]) return match[1];
+  } catch {
+    // fall through to explicit error
+  }
+
+  throw new Error(
+    `No career-hq API key configured. Set CAREER_HQ_API_KEY or create engine/${envFile} with CAREER_HQ_API_KEY=<key>.`,
+  );
+}
+
+export function getApiConfig(opts = {}) {
+  const base = resolveBaseUrl(opts);
+  const key = resolveApiKey({ ...opts, baseUrl: base });
+  return { base, key };
+}
+
+export async function apiCall(path, opts = {}) {
+  const method = opts.method ?? "GET";
+  const fetchImpl = opts.fetchImpl ?? fetch;
+  const { base, key } =
+    opts.base && opts.key
+      ? { base: opts.base.replace(/\/+$/, ""), key: opts.key }
+      : getApiConfig(opts);
+
+  const res = await fetchImpl(`${base}${path}`, {
     method,
-    headers: { Authorization: `Bearer ${KEY}`, "Content-Type": "application/json" },
-    body: body !== undefined ? JSON.stringify(body) : undefined,
+    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
   });
   const json = await res.json().catch(() => ({}));
   if (!res.ok) {
-    console.error(JSON.stringify({ error: res.status, detail: json }));
-    process.exit(1);
+    throw new ApiError(path, res.status, json);
   }
   return json;
 }
 
-switch (cmd) {
-  case "get-application": {
-    const id = rest[0];
-    // The dashboard API exposes engine-scoped reads via profile + tasks; for
-    // application+posting this uses a direct D1-backed endpoint if present,
-    // otherwise composes from the generic sources. Minimal: fetch via health
-    // endpoint is not enough — use the dedicated read below.
-    const data = await call(`/api/engine/applications/${id}`);
-    console.log(JSON.stringify(data));
-    break;
-  }
-  case "get-profile": {
-    console.log(JSON.stringify(await call("/api/engine/profile")));
-    break;
-  }
-  case "push-document": {
-    console.log(JSON.stringify(await call("/api/engine/documents", "POST", JSON.parse(rest[0]))));
-    break;
-  }
-  case "push-fit": {
-    console.log(JSON.stringify(await call("/api/engine/fit", "POST", JSON.parse(rest[0]))));
-    break;
-  }
-  case "push-candidate": {
-    console.log(JSON.stringify(await call("/api/engine/candidates", "POST", JSON.parse(rest[0]))));
-    break;
-  }
-  case "set-status": {
-    console.log(
-      JSON.stringify(
-        await call(`/api/engine/applications/${rest[0]}/status`, "POST", {
-          status: rest[1],
-          source: "engine",
-          note: rest[2] ?? undefined,
-        }),
-      ),
-    );
-    break;
-  }
-  case "complete-task": {
-    console.log(
-      JSON.stringify(await call(`/api/engine/tasks/${rest[0]}/complete`, "POST", JSON.parse(rest[1] ?? "{}"))),
-    );
-    break;
-  }
-  default:
-    console.error(JSON.stringify({ error: `unknown command: ${cmd}` }));
+async function runCli() {
+  const [cmd, ...rest] = process.argv.slice(2);
+  let config;
+  try {
+    config = getApiConfig();
+  } catch (err) {
+    console.error(JSON.stringify({ error: err.message }));
     process.exit(2);
+  }
+
+  const call = (path, method = "GET", body) =>
+    apiCall(path, { method, body, base: config.base, key: config.key });
+
+  try {
+    switch (cmd) {
+      case "get-application": {
+        const id = rest[0];
+        if (!id) {
+          console.error(JSON.stringify({ error: "application id required" }));
+          process.exit(2);
+        }
+        console.log(JSON.stringify(await call(`/api/engine/applications/${id}`)));
+        break;
+      }
+      case "get-profile": {
+        console.log(JSON.stringify(await call("/api/engine/profile")));
+        break;
+      }
+      case "push-document": {
+        console.log(JSON.stringify(await call("/api/engine/documents", "POST", JSON.parse(rest[0]))));
+        break;
+      }
+      case "push-fit": {
+        console.log(JSON.stringify(await call("/api/engine/fit", "POST", JSON.parse(rest[0]))));
+        break;
+      }
+      case "push-candidate": {
+        console.log(JSON.stringify(await call("/api/engine/candidates", "POST", JSON.parse(rest[0]))));
+        break;
+      }
+      case "set-status": {
+        console.log(
+          JSON.stringify(
+            await call(`/api/engine/applications/${rest[0]}/status`, "POST", {
+              status: rest[1],
+              source: "engine",
+              note: rest[2] ?? undefined,
+            }),
+          ),
+        );
+        break;
+      }
+      case "complete-task": {
+        console.log(
+          JSON.stringify(
+            await call(`/api/engine/tasks/${rest[0]}/complete`, "POST", JSON.parse(rest[1] ?? "{}")),
+          ),
+        );
+        break;
+      }
+      default:
+        console.error(JSON.stringify({ error: `unknown command: ${cmd}` }));
+        process.exit(2);
+    }
+  } catch (err) {
+    if (err instanceof ApiError) {
+      console.error(JSON.stringify({ error: err.status, detail: err.detail }));
+      process.exit(1);
+    }
+    console.error(JSON.stringify({ error: String(err) }));
+    process.exit(1);
+  }
+}
+
+if (isMainModule(import.meta.url)) {
+  await runCli();
 }

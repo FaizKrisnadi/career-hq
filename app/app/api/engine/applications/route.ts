@@ -1,9 +1,8 @@
 import { checkEngineAuth } from "@/lib/auth";
 import { db } from "@/lib/db";
+import { normalizeCompanyKey, parsePositiveInt, VALID_STATUSES } from "@/lib/validation";
 
-export function normalizeCompanyKey(company: string): string {
-  return company.toLowerCase().replace(/[^a-z0-9]+/g, "");
-}
+export { normalizeCompanyKey };
 
 /** Create an application (idempotent per company_key+role or url). */
 export async function POST(req: Request) {
@@ -27,6 +26,25 @@ export async function POST(req: Request) {
   }
   if (!body.company || !body.role) {
     return Response.json({ error: "company and role required" }, { status: 400 });
+  }
+
+  const status = body.status ?? "applied";
+  if (!VALID_STATUSES.has(status)) {
+    return Response.json({ error: "invalid status" }, { status: 400 });
+  }
+
+  let opportunityId: number | null = null;
+  if (body.opportunity_id !== undefined && body.opportunity_id !== null) {
+    opportunityId = parsePositiveInt(body.opportunity_id);
+    if (opportunityId === null) {
+      return Response.json({ error: "invalid opportunity_id" }, { status: 400 });
+    }
+  }
+
+  if (body.score !== undefined && body.score !== null) {
+    if (typeof body.score !== "number" || !Number.isFinite(body.score)) {
+      return Response.json({ error: "invalid score" }, { status: 400 });
+    }
   }
 
   const companyKey = normalizeCompanyKey(body.company);
@@ -53,12 +71,12 @@ export async function POST(req: Request) {
         "VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9) RETURNING *",
     )
     .bind(
-      body.opportunity_id ?? null,
+      opportunityId,
       body.applied_date ?? null,
       body.company,
       body.role,
       body.score ?? null,
-      body.status ?? "applied",
+      status,
       body.notes ?? null,
       body.url ?? null,
       companyKey,
