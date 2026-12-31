@@ -108,6 +108,27 @@ Store `CAREER_HQ_API_KEY` in `engine/.engine-env` (gitignored), point
 and use `.dev.vars` for local dev. Copy `engine/paths.example.json` to
 `engine/.paths.json` and point it at your own CV/notes files.
 
+## Tests
+
+The engine has no dependencies, so its unit tests run straight from a clone:
+
+```sh
+node --test engine/tests/*.test.mjs
+```
+
+The app typecheck reads Worker types that `npm run build` writes into
+`.cloudflare/types`, so build before typechecking. The app tests run on Vitest:
+
+```sh
+cd app
+npm run build
+npm run typecheck
+npm test
+```
+
+`.github/workflows/engine-check.yml` runs the engine tests, the app build,
+typecheck, and tests on every push and pull request.
+
 ## Status ledger convention
 
 `status_log` follows the append-only transition-ledger pattern

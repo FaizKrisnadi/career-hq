@@ -89,3 +89,10 @@ npm run dev        # local (Miniflare-simulated D1 + R2)
 npm run build && npx cf deploy --prebuilt
 npx cf d1 migrations apply <db-uuid> [--local]   # migrations in app/migrations/
 ```
+
+## Tests
+
+```sh
+node --test engine/tests/*.test.mjs   # engine, no install needed
+cd app && npm run build && npm run typecheck && npm test   # build writes .cloudflare/types first
+```
